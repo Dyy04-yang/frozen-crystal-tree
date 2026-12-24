@@ -23,10 +23,13 @@ const IS_MOBILE_DEVICE =
     /Android|iPhone|iPad|iPod|HarmonyOS|Mobile/i.test(navigator.userAgent);
 
 let handLandmarker = null;
+let modelLoadPromise = null;
 let video = null;
 let camStream = null;
-let camState = 'idle'; // idle | requesting | live | denied | busy | no-device | ended | error
+let camState = 'idle'; // idle | requesting | live | denied | busy | no-device | unsupported | ended | model-error | error
 let camStarting = false;
+let attemptId = 0;
+let loopId = 0;
 let lastVideoTime = -1;
 let lastDetectMs = 0;
 let consecutiveErrors = 0;
@@ -51,12 +54,14 @@ let callbacks = {
 
 const CAM_STATE_LABELS = {
     idle: '鼠标与快捷键模式',
-    requesting: '摄像头连接中…',
+    requesting: '正在请求摄像头权限…',
     live: '摄像头已连接 · 伸手控树',
-    denied: '权限被拒：请在地址栏允许摄像头',
+    denied: '权限被拒：请在地址栏允许摄像头后重试',
     busy: '摄像头被其他页面占用（4秒后自动重试）',
     'no-device': '未检测到可用摄像头',
-    ended: '摄像头已断开，请点击重试',
+    unsupported: '当前浏览器不支持摄像头，请用系统浏览器打开',
+    ended: '摄像头连接已断开，请点击重试',
+    'model-error': 'AI 手势模型加载失败，请检查网络后重试',
     error: '摄像头异常，请点击重试',
 };
 
@@ -64,48 +69,121 @@ export function setGestureCallbacks(cbs) {
     callbacks = { ...callbacks, ...cbs };
 }
 
+function emitCameraState() {
+    const retryable = ['denied', 'busy', 'ended', 'error', 'model-error', 'unsupported'];
+    callbacks.onCameraState({
+        on: camState === 'live' && STATE.cameraEnabled,
+        preview: Boolean(camStream && camStream.active),
+        state: camState,
+        canRetry: retryable.includes(camState),
+    });
+}
+
 function updateCamState(nextState, extra = '') {
     camState = nextState;
     const baseText = CAM_STATE_LABELS[nextState] || nextState;
     callbacks.onStatus(extra ? `${baseText} (${extra})` : baseText);
-    callbacks.onCameraState({
-        on: nextState === 'live',
-        state: nextState,
-        canRetry: ['denied', 'busy', 'ended', 'error'].includes(nextState),
-    });
+    emitCameraState();
 }
 
 async function ensureModelLoaded() {
-    if (handLandmarker) return true;
-    // 手势引擎体积较大，只在用户主动开启手势时按需加载，避免拖慢首屏。
-    const { FilesetResolver, HandLandmarker } = await import('@mediapipe/tasks-vision');
-    const vision = await FilesetResolver.forVisionTasks(WASM_PATH);
-    const makeOpts = (delegate) => ({
-        baseOptions: { modelAssetPath: MODEL_PATH, delegate },
-        runningMode: 'VIDEO',
-        numHands: 1,
-    });
-
-    try {
-        handLandmarker = await HandLandmarker.createFromOptions(vision, makeOpts('GPU'));
-        return true;
-    } catch (gpuErr) {
-        console.warn('[NoelStudio] MediaPipe GPU 委托不可用，自动回落 CPU 推理', gpuErr);
-        handLandmarker = await HandLandmarker.createFromOptions(vision, makeOpts('CPU'));
-        return true;
+    if (handLandmarker) return handLandmarker;
+    if (!modelLoadPromise) {
+        modelLoadPromise = (async () => {
+            try {
+                // 手势引擎体积较大，只在用户主动开启手势时按需加载，避免拖慢首屏。
+                const { FilesetResolver, HandLandmarker } = await import('@mediapipe/tasks-vision');
+                const vision = await FilesetResolver.forVisionTasks(WASM_PATH);
+                const makeOpts = (delegate) => ({
+                    baseOptions: { modelAssetPath: MODEL_PATH, delegate },
+                    runningMode: 'VIDEO',
+                    numHands: 1,
+                });
+                try {
+                    handLandmarker = await HandLandmarker.createFromOptions(vision, makeOpts('GPU'));
+                } catch (gpuErr) {
+                    console.warn('[NoelStudio] MediaPipe GPU 委托不可用，自动回落 CPU 推理', gpuErr);
+                    handLandmarker = await HandLandmarker.createFromOptions(vision, makeOpts('CPU'));
+                }
+                return handLandmarker;
+            } catch (err) {
+                const wrapped = new Error(err?.message || '手势模型加载失败');
+                wrapped.name = 'GestureModelError';
+                wrapped.cause = err;
+                throw wrapped;
+            }
+        })().finally(() => {
+            modelLoadPromise = null;
+        });
     }
+    return modelLoadPromise;
+}
+
+function cameraConstraints() {
+    return {
+        video: {
+            facingMode: 'user',
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            frameRate: { ideal: IS_MOBILE_DEVICE ? 24 : 30 },
+        },
+        audio: false,
+    };
+}
+
+async function attachCameraStream(stream, attempt) {
+    if (attempt !== attemptId) {
+        stream.getTracks().forEach((t) => t.stop());
+        return false;
+    }
+    camStream = stream;
+    if (video.srcObject !== stream) video.srcObject = stream;
+    try {
+        await video.play();
+    } catch (err) {
+        console.warn('[NoelStudio] 摄像头预览播放受限，继续进入识别', err);
+    }
+    if (attempt !== attemptId) {
+        if (camStream === stream) stopStreamOnly();
+        return false;
+    }
+    const track = stream.getVideoTracks()[0];
+    if (!track || track.readyState === 'ended') {
+        camStream = null;
+        video.srcObject = null;
+        updateCamState('ended');
+        return false;
+    }
+    track.addEventListener('ended', () => {
+        if (attempt !== attemptId || camStream !== stream) return;
+        // 摄像头被系统收回/拔出：立即如实更新状态，避免按钮显示已开启但其实没有画面。
+        running = false;
+        STATE.cameraEnabled = false;
+        camStream = null;
+        if (video.srcObject === stream) video.srcObject = null;
+        updateCamState('ended');
+    });
+    // 预览已就绪：立刻让 HUD 摄像头小窗显示出来，模型加载期间也有明确反馈。
+    emitCameraState();
+    return true;
 }
 
 export async function initGestures() {
     if (camStarting) return false;
+    if (running && STATE.cameraEnabled) return true;
     video = document.getElementById('webcam');
     if (!video) return false;
 
     if (!navigator.mediaDevices?.getUserMedia) {
-        updateCamState('no-device');
+        updateCamState('unsupported');
+        return false;
+    }
+    if (!window.isSecureContext) {
+        updateCamState('unsupported', '需要 HTTPS 或 localhost');
         return false;
     }
 
+    const attempt = ++attemptId;
     camStarting = true;
     if (busyRetryTimer) {
         clearTimeout(busyRetryTimer);
@@ -116,40 +194,70 @@ export async function initGestures() {
         stopStreamOnly();
         updateCamState('requesting');
 
-        const stream = await navigator.mediaDevices.getUserMedia({
-            video: {
-                facingMode: 'user',
-                width: { ideal: 640 },
-                height: { ideal: 480 },
-                frameRate: { ideal: IS_MOBILE_DEVICE ? 24 : 30 },
-            },
-            audio: false,
-        });
+        // 一边请求摄像头权限，一边并行下载 AI 手势模型，避免串行等待过久。
+        const modelPromise = ensureModelLoaded();
+        // 若用户拒绝摄像头，模型加载仍可能在后台结束；挂接空 catch 避免未处理拒绝。
+        modelPromise.catch(() => {});
 
-        camStream = stream;
-        video.srcObject = stream;
-        await video.play().catch(() => {});
+        let stream = await navigator.mediaDevices.getUserMedia(cameraConstraints());
+        if (attempt !== attemptId) {
+            stream.getTracks().forEach((t) => t.stop());
+            return false;
+        }
+        if (!(await attachCameraStream(stream, attempt))) return false;
 
-        const track = stream.getVideoTracks()[0];
-        if (track) {
-            track.addEventListener('ended', () => {
-                running = false;
-                STATE.cameraEnabled = false;
-                updateCamState('ended');
-            });
+        callbacks.onStatus('正在加载 AI 手势模型…（首次使用需下载，请稍候）');
+        try {
+            handLandmarker = await modelPromise;
+        } catch (err) {
+            if (attempt === attemptId) stopStreamOnly();
+            throw err;
+        }
+        if (attempt !== attemptId) return false;
+
+        // 模型下载期间若摄像头被系统短暂收回（部分手机切后台、权限弹窗会这样），
+        // 模型就绪后自动重新打开一次，而不是留在“摄像头已断开”的坏状态。
+        let track = stream.getVideoTracks()[0];
+        if (!track || track.readyState === 'ended' || !camStream) {
+            callbacks.onStatus('手势模型已就绪，正在重新连接摄像头…');
+            stream = await navigator.mediaDevices.getUserMedia(cameraConstraints());
+            if (attempt !== attemptId) {
+                stream.getTracks().forEach((t) => t.stop());
+                return false;
+            }
+            if (!(await attachCameraStream(stream, attempt))) return false;
+            callbacks.onStatus('正在启动手势识别…');
+            await new Promise((resolve) => setTimeout(resolve, 350));
         }
 
-        callbacks.onStatus('正在加载 AI 手势模型…');
-        await ensureModelLoaded();
+        if (attempt !== attemptId) return false;
+        track = stream.getVideoTracks()[0];
+        if (!handLandmarker || !track || track.readyState === 'ended' || !camStream) {
+            updateCamState('ended');
+            return false;
+        }
 
         STATE.cameraEnabled = true;
         running = true;
+        consecutiveErrors = 0;
+        lastVideoTime = -1;
+        candidateGesture = 'none';
+        candidateFrames = 0;
+        confirmedGesture = 'none';
+        prevPalmX = null;
         updateCamState('live');
-        predictLoop();
+        callbacks.onStatus('等待手势（建议距镜头 25–45cm）');
+        predictLoop(++loopId);
         return true;
     } catch (err) {
+        if (attempt !== attemptId) return false;
+        running = false;
+        STATE.cameraEnabled = false;
+        if (camStream) stopStreamOnly();
         const name = err?.name || '';
-        if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
+        if (name === 'GestureModelError') {
+            updateCamState('model-error');
+        } else if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
             updateCamState('denied');
         } else if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
             updateCamState('busy');
@@ -158,13 +266,15 @@ export async function initGestures() {
             }, 4000);
         } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') {
             updateCamState('no-device');
+        } else if (name === 'NotSupportedError' || name === 'TypeError') {
+            updateCamState('unsupported');
         } else {
             updateCamState('error', name || '模型或设备异常');
         }
         console.warn('[NoelStudio] 手势启动失败，已保留键鼠/触控全功能', err);
         return false;
     } finally {
-        camStarting = false;
+        if (attempt === attemptId) camStarting = false;
     }
 }
 
@@ -179,10 +289,13 @@ function stopStreamOnly() {
         });
         camStream = null;
     }
-    if (video) video.srcObject = null;
+    if (video && video.srcObject) video.srcObject = null;
 }
 
 export function stopGestures() {
+    attemptId++;
+    loopId++;
+    camStarting = false;
     running = false;
     STATE.cameraEnabled = false;
     STATE.hand.detected = false;
@@ -195,14 +308,14 @@ export function stopGestures() {
     updateCamState('idle');
 }
 
-// 页面隐藏/离开时主动释放摄像头硬件占用
+// 页面真正离开/进入往返缓存时释放摄像头与麦克风权限
 window.addEventListener('pagehide', () => {
-    stopStreamOnly();
+    if (camStream || running || STATE.cameraEnabled) stopGestures();
 });
 
-function predictLoop() {
-    if (!running) return;
-    requestAnimationFrame(predictLoop);
+function predictLoop(myLoop = loopId) {
+    if (!running || myLoop !== loopId) return;
+    requestAnimationFrame(() => predictLoop(myLoop));
 
     if (!handLandmarker || !video || video.readyState < 2 || video.currentTime === lastVideoTime) return;
 
