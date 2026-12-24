@@ -139,7 +139,12 @@ async function attachCameraStream(stream, attempt) {
     camStream = stream;
     if (video.srcObject !== stream) video.srcObject = stream;
     try {
-        await video.play();
+        // 某些内嵌浏览器（尤其 WebView）的 play() 可能长时间不 resolve；
+        // 最多等待 1.2 秒就继续，避免模型加载和预览因此被卡住。
+        await Promise.race([
+            video.play(),
+            new Promise((resolve) => setTimeout(resolve, 1200)),
+        ]);
     } catch (err) {
         console.warn('[NoelStudio] 摄像头预览播放受限，继续进入识别', err);
     }
@@ -235,6 +240,16 @@ export async function initGestures() {
         if (!handLandmarker || !track || track.readyState === 'ended' || !camStream) {
             updateCamState('ended');
             return false;
+        }
+        if (video.paused) {
+            try {
+                await Promise.race([
+                    video.play(),
+                    new Promise((resolve) => setTimeout(resolve, 800)),
+                ]);
+            } catch {
+                // 推理循环会继续等待有效视频帧；键鼠/触控操作不受影响。
+            }
         }
 
         STATE.cameraEnabled = true;
