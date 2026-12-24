@@ -25,6 +25,17 @@ body {
     font-family: 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
 }
 
+/* 开场冰晶幻蝶叠加画布：位于 WebGL 画布之上、HUD 之下 */
+#frost-butterflies {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 2;
+}
+
 /* 视频中的顶部信息栏：左侧品牌，右侧一体化胶囊工具栏 */
 #top-bar {
     top: 8px;
