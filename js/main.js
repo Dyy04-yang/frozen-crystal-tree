@@ -14,6 +14,7 @@ import {
     updateDirector,
 } from './director.js';
 import { setGestureCallbacks } from './gestures.js';
+import { initFrostButterflies, updateFrostButterflies } from './frost-butterflies.js';
 import {
     initUI,
     syncThemeUI,
@@ -50,6 +51,7 @@ function boot() {
     );
 
     initScene();
+    initFrostButterflies();
     createTreeSystem();
     createSnowAndStars();
     initUI();
@@ -179,6 +181,7 @@ function animate() {
     updateDirector(dt);
     syncCrystalTitleReveal();
     updateDemoSequence(dt);
+    updateFrostButterflies(dt, elapsed);
 
     // 平滑插值星环展开百分比
     const prevExp = STATE.expansion;
