@@ -127,9 +127,10 @@
             if (cameraPending) {
                 if (status.includes('正在')) {
                     statusWasRequesting = true;
-                } else if (status.includes('已连接') || status.includes('已开启')) {
+                } else if (status.includes('已连接') || status.includes('已开启') || status.includes('等待手势')) {
                     toast('手势已开启 · 张开手掌展开星环，握拳聚拢', 2800);
                     cameraPending = false;
+                    statusWasRequesting = false;
                 } else if (status.includes('权限') || status.includes('未检测') || status.includes('异常') || status.includes('失败') || statusWasRequesting) {
                     toast(status, 3200);
                     cameraPending = false;
