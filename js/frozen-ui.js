@@ -11,7 +11,6 @@
     const toastEl = $('noel-toast');
     let toastTimer = 0;
     let cameraPending = false;
-    let statusWasRequesting = false;
     let lastStatus = '';
     let frames = 0;
     let lastFpsAt = performance.now();
@@ -96,9 +95,17 @@
     cameraBtn?.addEventListener('click', () => {
         cameraPending = true;
         if (window.NOEL_STUDIO?.state.cameraEnabled) {
+            cameraPending = false;
             toast('手势已关闭 · 可继续用鼠标与键盘体验', 1800);
         } else {
-            toast('正在连接摄像头与手势模型…', 1600);
+            const raw = $('status-info')?.textContent?.trim() || '';
+            if (raw.includes('正在加载')) {
+                toast('摄像头已连接，正在加载 AI 手势模型，请稍候…', 30000);
+            } else if (raw.includes('正在请求')) {
+                toast('正在请求摄像头权限…请在浏览器弹窗中点击「允许」', 30000);
+            } else {
+                toast('正在打开摄像头…请允许使用摄像头', 30000);
+            }
         }
     });
 
@@ -124,22 +131,48 @@
 
         if (status && status !== lastStatus) {
             lastStatus = status;
-            if (cameraPending) {
-                if (status.includes('正在')) {
-                    statusWasRequesting = true;
-                } else if (status.includes('已连接') || status.includes('已开启') || status.includes('等待手势')) {
-                    toast('手势已开启 · 张开手掌展开星环，握拳聚拢', 2800);
-                    cameraPending = false;
-                    statusWasRequesting = false;
-                } else if (status.includes('权限') || status.includes('未检测') || status.includes('异常') || status.includes('失败') || statusWasRequesting) {
-                    toast(status, 3200);
-                    cameraPending = false;
-                    statusWasRequesting = false;
+            if (status.includes('正在请求摄像头')) {
+                toast('正在请求摄像头权限…请在浏览器弹窗中点击「允许」', 30000);
+            } else if (
+                status.includes('正在加载 AI') ||
+                status.includes('正在启动手势识别') ||
+                status.includes('模型已就绪')
+            ) {
+                toast(status, 30000);
+            } else if (status.includes('等待手势') || status.includes('摄像头已连接') || status.includes('已开启')) {
+                if (cameraPending || !camOn) {
+                    toast('手势已开启 · 张开手掌展开星环，握拳聚拢', 3200);
                 }
+                cameraPending = false;
+            } else if (status.includes('已识别')) {
+                toast(status, 1600);
+            } else if (status.includes('权限被拒') || status.includes('权限未')) {
+                toast('摄像头权限未开启。请点击地址栏的摄像头图标选择「允许」，再点一次「手势」', 6000);
+                cameraPending = false;
+            } else if (status.includes('未检测到可用摄像头')) {
+                toast('未检测到可用摄像头 · 可改用鼠标拖动与按钮体验', 5000);
+                cameraPending = false;
+            } else if (status.includes('不支持摄像头') || status.includes('需要 HTTPS')) {
+                toast('当前浏览器无法调用摄像头。微信内请点右上角「···」→「在浏览器打开」后重试', 6500);
+                cameraPending = false;
+            } else if (status.includes('被其他页面占用')) {
+                toast('摄像头正被其他程序占用，4 秒后自动重试…', 4500);
+            } else if (status.includes('已断开') || status.includes('连接已断开')) {
+                if (cameraPending) {
+                    toast('摄像头连接短暂中断，模型加载完成后会自动重连…', 30000);
+                } else {
+                    toast('摄像头连接已断开，请点击右上角「手势」重试', 4500);
+                    cameraPending = false;
+                }
+            } else if (status.includes('模型加载失败') || status.includes('模型或设备异常')) {
+                toast('AI 手势模型加载失败，请检查网络后再次点击「手势」重试', 6000);
+                cameraPending = false;
+            } else if (status.includes('手势推理异常')) {
+                toast('手势识别暂时异常 · 鼠标拖动、触控与按钮仍可使用', 4500);
+            } else if (status.includes('摄像头异常')) {
+                toast(status + ' · 请确认摄像头未被占用后重试', 4500);
+                cameraPending = false;
             }
-        }
-        if (!camOn && cameraPending && status.includes('被占用')) {
-            toast('摄像头正被其他程序占用，4 秒后自动重试', 3000);
         }
 
         if (document.body.classList.contains('debug-open')) {
