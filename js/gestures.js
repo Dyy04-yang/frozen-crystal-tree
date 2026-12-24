@@ -9,7 +9,6 @@
  *   5. 👋 Swipe        : 左右挥手 → 切换上一张 / 下一张拍立得
  *   6. ✌️ V-Sign       : 比耶手势 → 祝福模式 (GREETINGS MODE) 全屏暖金贺卡
  */
-import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
 import { CONFIG, STATE } from './config.js';
 import { stepActivePhoto } from './photos.js';
 import { playChime } from './audio.js';
@@ -78,6 +77,8 @@ function updateCamState(nextState, extra = '') {
 
 async function ensureModelLoaded() {
     if (handLandmarker) return true;
+    // 手势引擎体积较大，只在用户主动开启手势时按需加载，避免拖慢首屏。
+    const { FilesetResolver, HandLandmarker } = await import('@mediapipe/tasks-vision');
     const vision = await FilesetResolver.forVisionTasks(WASM_PATH);
     const makeOpts = (delegate) => ({
         baseOptions: { modelAssetPath: MODEL_PATH, delegate },
