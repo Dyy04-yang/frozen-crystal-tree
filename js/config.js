@@ -82,7 +82,8 @@ export const THEMES = {
         floorColor: '#113b5f',
         floorRingColor: '#a8dcff',
         snowTint: '#f2f9ff',
-        bloom: { threshold: 0.8, strength: 0.44, radius: 0.46 },
+        bloom: { threshold: 0.76, strength: 0.54, radius: 0.58 },
+        particleSizeScale: 1.14,
         orbitWords: ['初雪', '星海', '纯净', '浪漫'],
         letterTitle: 'Merry Christmas',
         letterTo: '致：陪我看雪的你',
@@ -288,6 +289,8 @@ export const STATE = {
     userControllingCamera: false,
     director: {
         stage: 'IDLE',
+        activeIntroStyle: 'crystal',
+        elapsed: 0,
         buildProgress: 1.0,
         scatterMix: 0.0,
         gatherMix: 0.0,
@@ -360,7 +363,12 @@ export function getEffectiveEffects() {
         snowSpeedScale: typeof c.snowSpeedScale === 'number' ? c.snowSpeedScale : 1.0,
         snowOpacity: typeof c.snowOpacity === 'number' ? c.snowOpacity : 1.0,
         spinSpeedScale: typeof c.spinSpeedScale === 'number' ? c.spinSpeedScale : 1.0,
-        particleSizeScale: typeof c.particleSizeScale === 'number' ? c.particleSizeScale : 1.0,
+        particleSizeScale:
+            typeof c.particleSizeScale === 'number'
+                ? c.particleSizeScale
+                : typeof t.particleSizeScale === 'number'
+                  ? t.particleSizeScale
+                  : 1.0,
         orbitWords: Array.isArray(c.orbitWords) && c.orbitWords.length ? c.orbitWords : t.orbitWords,
     };
 }
