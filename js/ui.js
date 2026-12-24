@@ -368,12 +368,14 @@ export function setGestureDebug(text) {
     if (els.debugInfo) els.debugInfo.textContent = text;
 }
 
-export function setCameraVisualState({ on, canRetry }) {
-    if (els.webcamWrapper) els.webcamWrapper.classList.toggle('camera-off', !on);
+export function setCameraVisualState({ on, preview, canRetry }) {
+    // preview 在摄像头画面到达时立即为真（模型仍可继续下载）；on 仅在识别就绪后为真
+    if (els.webcamWrapper) els.webcamWrapper.classList.toggle('camera-off', !(on || preview));
     if (els.camRetryBtn) els.camRetryBtn.classList.toggle('hidden', !canRetry);
     if (els.btnCamera) {
         els.btnCamera.classList.toggle('active', on);
-        els.btnCamera.textContent = on ? '✋ 手势已开' : '✋ 手势';
+        els.btnCamera.textContent = on ? '✋ 手势已开' : preview ? '✋ 启动中' : '✋ 手势';
+        els.btnCamera.setAttribute('aria-pressed', String(Boolean(on)));
     }
     if (els.mbCam) els.mbCam.classList.toggle('active', on);
 }
